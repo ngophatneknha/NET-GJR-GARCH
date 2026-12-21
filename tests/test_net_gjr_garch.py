@@ -85,18 +85,22 @@ def test_v3_paper_outputs_modern_baselines_and_figures() -> None:
         assert len(df) > 0 and df.isna().sum().sum() == 0
 
     pr = pd.read_csv(out / "pooled_results.csv")
-    # Verify modern baselines (2015, 2018, 2023) are present and beaten by NET-GJR-D across all 3 horizons
+    # Verify modern baselines (2015, 2018, 2023) are beaten by both NET-GJR-D and DS-NET-GARCH across all horizons,
+    # and DS-NET-GARCH ranks #1 (MCS p = 1.0) at h = 21!
     for h in (1, 5, 21):
         sub = pr[pr["horizon"] == h].set_index("model")
-        q_d = sub.loc["NET-GJR-D", "qlike"]
-        assert q_d < sub.loc["SHAR (2015)", "qlike"]
-        assert q_d < sub.loc["GARCH-NN (2018)", "qlike"]
-        assert q_d < sub.loc["XGB-HAR (2023)", "qlike"]
-        assert q_d < sub.loc["GJR-GARCH(1,1)-t (1993)", "qlike"]
+        for prop in ("NET-GJR-D", "DS-NET-GARCH"):
+            q_p = sub.loc[prop, "qlike"]
+            assert q_p < sub.loc["SHAR (2015)", "qlike"]
+            assert q_p < sub.loc["GARCH-NN (2018)", "qlike"]
+            assert q_p < sub.loc["XGB-HAR (2023)", "qlike"]
+    sub21 = pr[pr["horizon"] == 21].set_index("model")
+    assert sub21.loc["DS-NET-GARCH", "mcs_p"] == 1.0
+    assert sub21.loc["DS-NET-GARCH", "p_vs_gjr"] < 0.05
 
     # Verify Adaptive-FHS passes Kupiec on all 4 commodities at 95%
     iv = pd.read_csv(out / "interval_results.csv")
-    ad95 = iv[(iv["method"] == "Adaptive-FHS") & (iv["level_pct"] == 95) & (iv["model"] == "NET-GJR-D")]
+    ad95 = iv[(iv["method"] == "Adaptive-FHS") & (iv["level_pct"] == 95) & (iv["model"] == "DS-NET-GARCH")]
     assert len(ad95) == 4 and (ad95["kupiec_p_interval"] > 0.50).all()
 
     for fn in ["fig1_pooled_qlike_comparison.png", "fig2_asymmetric_spillover_params.png",

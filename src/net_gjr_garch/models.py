@@ -10,6 +10,7 @@ General Asymmetric Form (NET-GJR-Full — estimates both delta^+ and delta^- to 
 """
 from __future__ import annotations
 
+import math
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -358,6 +359,133 @@ def fit_net_gjr_garch_multi(
 
         g_mean = float(np.mean(g_full[:s - idx0]))
         persist = min(al + 0.5 * ga + be + dp + dn * g_mean, 0.995)
+        for h in horizons:
+            if h == 1:
+                continue
+            for k, t in enumerate(range(s, end)):
+                hk, acc = h_seg[k], h_seg[k]
+                for _ in range(1, h):
+                    hk = om + persist * hk
+                    acc += hk
+                h_out[h][t] = acc / h
+
+    return h_out, np.array(param_hist, dtype=float)
+
+
+def fit_ds_net_garch_multi(
+    r: np.ndarray,
+    peer_z2: np.ndarray,
+    gate_series: np.ndarray,
+    start_idx: int,
+    step: int,
+    horizons: Tuple[int, ...] = (1, 5, 21),
+    smooth_slope: float = 1.5,
+) -> Tuple[Dict[int, np.ndarray], np.ndarray]:
+    """Proposed DS-NET-GARCH (Damped Smooth-Leverage Downside-Network GARCH-t).
+
+    Customizes BOTH the classical GJR-GARCH(1,1) core AND adds downside network spillover:
+        h_{i,t} = omega_i
+                  + [alpha_i + gamma_i / (1 + exp(c * z_{i,t-1}))] * [r_{i,t-1}^2 / (1 + kappa_i * z_{i,t-1}^2)]
+                  + [beta_i + delta_i^- * I(R_{net,t-1} < 0) * M_{i,t-1}] * h_{i,t-1}
+    where z_{i,t-1} = r_{i,t-1} / sqrt(h_{i,t-1}).
+
+    Returns:
+        h_out: dict {horizon: variance forecast array}
+        param_hist: array (n_refits, 7) -> (omega, alpha, gamma, beta, delta_neg, kappa, nu)
+    """
+    T = len(r)
+    h_out = {h: np.full(T, np.nan, dtype=float) for h in horizons}
+    r_ok = np.isfinite(r)
+    r_safe = np.where(r_ok, r, 0.0)
+    r2 = r_safe ** 2
+    m_all = np.nanmean(peer_z2, axis=1)
+    g_all = np.where(np.isfinite(gate_series), gate_series, 0.5)
+    exp_fn = math.exp
+    sqrt_fn = math.sqrt
+
+    def run_rec(om: float, al: float, ga: float, be: float, dn: float, kappa: float,
+                r_l: List[float], r2_l: List[float], ok_l: List[bool],
+                m_l: List[float], g_l: List[float], h0: float) -> np.ndarray:
+        m = len(r2_l)
+        h = [0.0] * m
+        h[0] = h0
+        hv = h0
+        for t in range(1, m):
+            spill = dn * g_l[t - 1] * m_l[t - 1]
+            if ok_l[t - 1]:
+                r2_prev = r2_l[t - 1]
+                z2 = r2_prev / hv
+                shock = r2_prev / (1.0 + kappa * z2)
+                z = r_l[t - 1] / sqrt_fn(hv)
+                if z > 10.0:
+                    z = 10.0
+                elif z < -10.0:
+                    z = -10.0
+                lev = 1.0 / (1.0 + exp_fn(smooth_slope * z))
+                hv = om + (al + ga * lev) * shock + (be + spill) * hv
+            else:
+                hv = om + (be + spill) * hv
+            if hv < 1e-10:
+                hv = 1e-10
+            h[t] = hv
+        return np.array(h, dtype=float)
+
+    def unpack(raw: np.ndarray) -> Tuple[float, float, float, float, float, float, float]:
+        om = float(math.exp(max(-15.0, min(5.0, float(raw[0])))) * 1e-5)
+        ex = np.exp(np.clip(raw[1:5], -10.0, 10.0))
+        tot = 1.0 + float(np.sum(ex))
+        al, ga_h, be, dn_h = (ex / tot).tolist()
+        nu = float(2.5 + math.exp(max(-4.0, min(4.0, float(raw[5])))))
+        kappa = float(math.exp(max(-8.0, min(1.0, float(raw[6])))))
+        return om, al, 2.0 * ga_h, be, 2.0 * dn_h, kappa, nu
+
+    def loss_fn(raw: np.ndarray, r2_s: np.ndarray, ok_mask: np.ndarray,
+                r_l: List[float], r2_l: List[float], ok_l: List[bool],
+                m_l: List[float], g_l: List[float], h0: float) -> float:
+        om, al, ga, be, dn, kappa, nu = unpack(raw)
+        h = run_rec(om, al, ga, be, dn, kappa, r_l, r2_l, ok_l, m_l, g_l, h0)
+        if np.any(h <= 1e-12):
+            return 1e9
+        h_v, r2_v = h[ok_mask], r2_s[ok_mask]
+        c_nu = gammaln(0.5 * (nu + 1.0)) - gammaln(0.5 * nu) - 0.5 * np.log(np.pi * (nu - 2.0))
+        ll = c_nu - 0.5 * np.log(h_v) - 0.5 * (nu + 1.0) * np.log1p(r2_v / ((nu - 2.0) * h_v))
+        return float(-np.mean(ll))
+
+    fit_start = start_idx + 250
+    prev_raw = np.array([-0.5, -2.5, -3.0, 1.8, -2.8, 1.5, -2.5], dtype=float)
+    param_hist: List[Tuple[float, ...]] = []
+
+    for s in range(fit_start, T, step):
+        end = min(s + step, T)
+        idx0 = int(np.argmax(np.isfinite(m_all[:s])))
+        m_full = np.where(np.isfinite(m_all[idx0:end]), m_all[idx0:end], 1.0)
+        g_full = g_all[idx0:end]
+        r2_tr, ok_tr = r2[idx0:s], r_ok[idx0:s]
+        h0 = float(np.nanvar(r[max(0, idx0 - 250):idx0 + 1]))
+
+        res = minimize(
+            loss_fn,
+            prev_raw,
+            args=(r2_tr, ok_tr, r_safe[idx0:s].tolist(), r2_tr.tolist(), ok_tr.tolist(),
+                  m_full[:s - idx0].tolist(), g_full[:s - idx0].tolist(), h0),
+            method="Nelder-Mead",
+            options={"maxiter": 280, "xatol": 1e-3, "fatol": 1e-4},
+        )
+        prev_raw = res.x
+        om, al, ga, be, dn, kappa, nu = unpack(prev_raw)
+        param_hist.append((om, al, ga, be, dn, kappa, nu))
+
+        h_full = run_rec(
+            om, al, ga, be, dn, kappa,
+            r_safe[idx0:end].tolist(), r2[idx0:end].tolist(), ok_l=r_ok[idx0:end].tolist(),
+            m_l=m_full.tolist(), g_l=g_full.tolist(), h0=h0,
+        )
+        h_seg = h_full[s - idx0:]
+        h_out[1][s:end] = h_seg
+
+        d_eff = 1.0 / (1.0 + 1.5 * kappa)
+        g_mean = float(np.mean(g_full[:s - idx0]))
+        persist = min((al + 0.5 * ga) * d_eff + be + dn * g_mean, 0.995)
         for h in horizons:
             if h == 1:
                 continue

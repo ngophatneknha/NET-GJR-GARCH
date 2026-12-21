@@ -36,6 +36,7 @@ from net_gjr_garch.metrics import (
 )
 from net_gjr_garch.models import (
     QLIKELogLinearModel,
+    fit_ds_net_garch_multi,
     fit_ewma_series,
     fit_garch_family_multi,
     fit_net_gjr_garch_multi,
@@ -69,6 +70,7 @@ MODEL_ORDER: List[str] = [
     "NET-GJR-Sym",
     "NET-GJR-Full",
     "NET-GJR-D",
+    "DS-NET-GARCH",
 ]
 
 
@@ -285,8 +287,11 @@ def run_full_volatility_paper(
         net_d_multi, p_d = fit_net_gjr_garch_multi(
             r_arr, z2_df[peers].to_numpy(), hard_gate, garch_start, refit_step, HORIZONS, mode="downside_only"
         )
+        ds_net_multi, p_ds = fit_ds_net_garch_multi(
+            r_arr, z2_df[peers].to_numpy(), hard_gate, garch_start, refit_step, HORIZONS
+        )
 
-        # Record structural parameters for both NET-GJR-Full and NET-GJR-D
+        # Record structural parameters for NET-GJR-Full, NET-GJR-D, and DS-NET-GARCH
         for vname, ph in (("NET-GJR-Full", p_full), ("NET-GJR-D", p_d)):
             pm = ph.mean(axis=0)
             ps = ph.std(axis=0)
@@ -302,11 +307,32 @@ def run_full_volatility_paper(
                     "delta_pos_std": float(ps[4]),
                     "delta_neg_mean": float(pm[5]),
                     "delta_neg_std": float(ps[5]),
+                    "kappa_mean": 0.0,
                     "pct_refits_neg_gt_pos": float(100.0 * np.mean(ph[:, 5] > ph[:, 4])),
                     "nu_mean": float(pm[6]),
                     "n_refits": int(len(ph)),
                 }
             )
+        pm_ds = p_ds.mean(axis=0)
+        ps_ds = p_ds.std(axis=0)
+        param_rows.append(
+            {
+                "commodity": label,
+                "variant": "DS-NET-GARCH",
+                "omega_1e5_mean": float(pm_ds[0] * 1e5),
+                "alpha_mean": float(pm_ds[1]),
+                "gamma_mean": float(pm_ds[2]),
+                "beta_mean": float(pm_ds[3]),
+                "delta_pos_mean": 0.0,
+                "delta_pos_std": 0.0,
+                "delta_neg_mean": float(pm_ds[4]),
+                "delta_neg_std": float(ps_ds[4]),
+                "kappa_mean": float(pm_ds[5]),
+                "pct_refits_neg_gt_pos": 100.0,
+                "nu_mean": float(pm_ds[6]),
+                "n_refits": int(len(p_ds)),
+            }
+        )
 
         # Design matrices for HAR (2009), SHAR (2015), GARCH-NN (2018), XGB-HAR (2023)
         X_har = np.column_stack([np.log(rv1[col] + eps), np.log(rv5[col] + eps), np.log(rv21[col] + eps)])
@@ -341,6 +367,7 @@ def run_full_volatility_paper(
                 "NET-GJR-Sym": net_sym_multi[h],
                 "NET-GJR-Full": net_full_multi[h],
                 "NET-GJR-D": net_d_multi[h],
+                "DS-NET-GARCH": ds_net_multi[h],
             }
 
             eval_mask = (np.arange(n) >= oos_start) & np.isfinite(y_target)
@@ -427,7 +454,7 @@ def run_full_volatility_paper(
                 if sp_mask.sum() < 60:
                     continue
                 q_b = qlike_map["GJR-GARCH(1,1)-t (1993)"][sp_mask]
-                for mname in ("GJR-GARCH(1,1)-t (1993)", "HAR-QLIKE (2009)", "SHAR (2015)", "GARCH-NN (2018)", "XGB-HAR (2023)", "NET-GJR-Sym", "NET-GJR-D"):
+                for mname in ("GJR-GARCH(1,1)-t (1993)", "HAR-QLIKE (2009)", "SHAR (2015)", "GARCH-NN (2018)", "XGB-HAR (2023)", "NET-GJR-Sym", "NET-GJR-D", "DS-NET-GARCH"):
                     q_s = qlike_map[mname][sp_mask]
                     dm_s, p_s = (0.0, 1.0) if mname == "GJR-GARCH(1,1)-t (1993)" else diebold_mariano_test(q_s, q_b, horizon=h)
                     subperiod_rows.append(
@@ -457,7 +484,7 @@ def run_full_volatility_paper(
                 if rm.sum() < 50:
                     continue
                 q_b = qlike_map["GJR-GARCH(1,1)-t (1993)"][rm]
-                for mname in ("GJR-GARCH(1,1)-t (1993)", "HAR-QLIKE (2009)", "GARCH-NN (2018)", "XGB-HAR (2023)", "NET-GJR-Sym", "NET-GJR-D"):
+                for mname in ("GJR-GARCH(1,1)-t (1993)", "HAR-QLIKE (2009)", "GARCH-NN (2018)", "XGB-HAR (2023)", "NET-GJR-Sym", "NET-GJR-D", "DS-NET-GARCH"):
                     q_r = qlike_map[mname][rm]
                     dm_r, p_r = (0.0, 1.0) if mname == "GJR-GARCH(1,1)-t (1993)" else diebold_mariano_test(q_r, q_b, horizon=h)
                     regime_rows.append(
@@ -481,7 +508,7 @@ def run_full_volatility_paper(
                             px_arr, r_arr, models_h["GJR-GARCH(1,1)-t (1993)"], eval_mask,
                             alpha=alpha, calib_window=300, adaptive_gamma=gamma_aci,
                         )
-                        for mname in ("Rolling-250", "GARCH(1,1)-t (1986)", "GJR-GARCH(1,1)-t (1993)", "HAR-QLIKE (2009)", "GARCH-NN (2018)", "XGB-HAR (2023)", "NET-GJR-D"):
+                        for mname in ("Rolling-250", "GARCH(1,1)-t (1986)", "GJR-GARCH(1,1)-t (1993)", "HAR-QLIKE (2009)", "GARCH-NN (2018)", "XGB-HAR (2023)", "NET-GJR-D", "DS-NET-GARCH"):
                             iv = _compute_price_intervals(
                                 px_arr, r_arr, models_h[mname], eval_mask,
                                 alpha=alpha, calib_window=300, adaptive_gamma=gamma_aci,
@@ -510,7 +537,7 @@ def run_full_volatility_paper(
                                     "avg_width_pct": iv["avg_width_pct"],
                                 }
                             )
-                            if method_name == "Adaptive-FHS" and alpha == 0.05 and mname in ("Rolling-250", "GJR-GARCH(1,1)-t (1993)", "NET-GJR-D"):
+                            if method_name == "Adaptive-FHS" and alpha == 0.05 and mname in ("Rolling-250", "GJR-GARCH(1,1)-t (1993)", "NET-GJR-D", "DS-NET-GARCH"):
                                 vm = iv["_valid_mask"]
                                 safe_name = "GJR-GARCH" if mname.startswith("GJR") else mname
                                 pd.DataFrame(
