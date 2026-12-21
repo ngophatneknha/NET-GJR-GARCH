@@ -93,6 +93,7 @@ where $z_{i,t-1} = r_{i,t-1} / \sqrt{h_{i,t-1}}$, $M_{i,t-1} = \frac{1}{5}\sum_{
   - **$h = 5$ days:** **Rank #1 (`MCS p = 1.000`)**, **+10.51% QLIKE reduction** ($p = 0.0017$), **+7.44% Ex-2020**, and **+13.23% MAE reduction** ($p < 0.0001$).
   - **$h = 1$ day:** **+1.99% QLIKE reduction** ($p = 0.0077$) and **+7.45% MAE reduction** ($p < 0.0001$).
 - **Economic Interpretability:** Estimated $\theta_{\text{OVX}}$ declines monotonically down the petroleum refining chain — **WTI (`0.222`) > Brent (`0.128`) > Heating Oil (`0.058`) > Jet Fuel (`0.038`)** — while downside network spillover $\delta^-$ remains strong (`0.053–0.087`) across all four commodities.
+- **Per-Commodity & 95% Interval Breakthrough:** `DS-NET-GARCH-OVX` achieves **`MCS p = 1.000`** on **all 4/4 commodities at $h=21$** (WTI **+30.13%**, Brent **+23.16%**, Heating Oil **+19.38%**, Jet Fuel **+13.31%** QLIKE vs `GJR-GARCH`), reduces MAE significantly ($p \le 0.013$) on **12/12 commodity-horizon cells**, and passes **both Kupiec ($p = 0.69\text{–}0.82$) and Christoffersen CC ($p = 0.28\text{–}0.95$)** on all 4/4 commodities while cutting 95% Winkler scores by **+3.35% to +8.98% ($p \le 0.0002$)** across every commodity.
 
 ![Pooled QLIKE Comparison](outputs/figures/fig1_pooled_qlike_comparison.png)
 ![Asymmetric Spillover Parameters](outputs/figures/fig2_asymmetric_spillover_params.png)
