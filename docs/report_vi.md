@@ -36,3 +36,26 @@ trong đó $V_{t-1}^{\text{OVX}} = (\text{OVX}_{t-1}/100)^2 / 252$ là phương 
 2. **Bỏ hoàn toàn năm COVID 2020 (`Ex-2020`):** Vẫn giảm QLIKE tới **+22,21%** (`0,2117` so với `0,2721`) ở khung 21 ngày và **+7,44%** ở khung 5 ngày — chứng minh kết quả cực bền vững, không hề phụ thuộc vào 1 năm khủng hoảng!
 3. **Khung 5 ngày & 1 ngày:** Đứng **#1 (`MCS p = 1,000`) ở khung 5 ngày** (+10,51% QLIKE, $p = 0,0017$; +13,23% MAE, $p < 0,0001$), và ở khung 1 ngày giảm **+1,99% QLIKE ($p = 0,0077$)** cùng **+7,45% MAE ($p < 0,0001$)**.
 4. **Ý nghĩa kinh tế hoàn hảo:** Hệ số OVX giảm dần đúng theo chuỗi lọc dầu — **WTI (`0,222`) > Brent (`0,128`) > Heating Oil (`0,058`) > Jet Fuel (`0,038`)**, đồng thời hệ số lan truyền mạng khi giảm $\delta^-$ vẫn giữ vững `0,053–0,087` trên cả 4 mặt hàng.
+
+---
+
+## Phần 3. Giải thích nhanh 6 thang đo dùng trong báo cáo (bằng lời thường)
+
+| Thang đo | Đo cái gì | Thế nào là tốt |
+|---|---|---|
+| **QLIKE** | Độ lệch tỷ lệ giữa biến động dự báo và thực tế; phạt rất nặng khi đoán chủ quan vào ngày thị trường sập mạnh. | Càng nhỏ càng tốt |
+| **MAE (%)** | Sai số trung bình giữa độ biến động dự báo và thực tế (tính theo điểm phần trăm). | Càng nhỏ càng tốt |
+| **DM $p$** | Kiểm định xem việc thắng đối thủ là thật hay chỉ do may rủi. | $p < 0,05$ = thắng chắc chắn |
+| **MCS $p$** | Vòng loại trực tiếp 15 mô hình để chọn nhóm giỏi nhất ($p < 0,10$ là bị loại). | $p = 1,000$ = hạng #1 |
+| **Coverage & Kupiec $p$** | Kiểm tra khoảng giá 95% có phủ đúng ~95% số ngày thực tế không. | Coverage sát 95%, Kupiec $p > 0,05$ |
+| **Winkler Score (%)** | Thưởng khoảng giá gọn hẹp, phạt nặng khi giá thực tế rơi ra ngoài khoảng. | Càng nhỏ càng tốt |
+
+---
+
+## Phần 4. Biểu đồ kết quả chính (300 DPI)
+
+![So sánh QLIKE 15 mô hình](../outputs/figures/fig1_pooled_qlike_comparison.png)
+![Hệ số lan truyền bất đối xứng](../outputs/figures/fig2_asymmetric_spillover_params.png)
+![Hiệu chỉnh khoảng giá Adaptive Conformal FHS](../outputs/figures/fig3_adaptive_fhs_calibration.png)
+![Khoảng giá 95% dầu Brent 2020-2026](../outputs/figures/fig4_brent_price_intervals_95.png)
+![Độ bền theo giai đoạn và chế độ thị trường](../outputs/figures/fig5_subperiod_regime_robustness.png)

@@ -43,6 +43,23 @@ flowchart LR
     D1 --> D2
 ```
 
+### Walk-Forward Causal Evaluation Protocol (15 Models)
+
+```mermaid
+flowchart TD
+    S0["Raw Daily Data (2007-2026)\n6 Energy Commodities + CBOE OVX (2009-2026)"]
+    S1["Clean 2020-04-20 Handling\nMask only negative WTI price as NaN\nPreserve exact 1-day returns for other 5 series"]
+    S2["Expanding Walk-Forward Refits (every 60 days)\nStrict causality: origin s uses only data & OVX up to s-1"]
+    S3["15 Competing Models\nClassical (1986-2009): Rolling-250 | EWMA | GARCH-t | EGARCH-t | GJR-GARCH-t | HAR-QLIKE\nModern (2015-2023): SHAR (2015) | GARCH-NN (2018) | XGB-HAR (2023)\nProposed & OVX: NET-GJR-Sym/Full/D | DS-NET-GARCH | GJR-OVX | DS-NET-GARCH-OVX"]
+    S4["Out-of-Sample Evaluation (2015-01 to 2026-09, ~2,925 days)"]
+    S5["Statistical Verification\nQLIKE & MAE | Diebold-Mariano (HAC + HLN) | MCS (90%)\nEx-2020 Robustness | Subperiod & Volatility-Regime Splits"]
+    S6["Price Interval Calibration\nStatic-FHS (1999) vs Adaptive Conformal FHS\nCoverage | Kupiec POF | Christoffersen CC | Winkler Score"]
+
+    S0 --> S1 --> S2 --> S3 --> S4
+    S4 --> S5
+    S4 --> S6
+```
+
 ---
 
 ## 2. Mathematical Formulation (`DS-NET-GARCH-OVX`)
