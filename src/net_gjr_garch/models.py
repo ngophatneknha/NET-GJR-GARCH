@@ -1,17 +1,12 @@
-﻿"""Econometric baselines, tuned ML baselines, and proposed NET-GJR-GARCH models.
+﻿"""Econometric baselines (1986-2015), modern ML/DL baselines (2018-2023), and proposed NET-GJR-GARCH family.
 
-Proposed Model Family (NET-GJR-GARCH):
-  Modified variance equation with asymmetric cross-market spillover:
-      h_{i,t} = omega_i + (alpha_i + gamma_i * I_{r_{i,t-1}<0}) * r_{i,t-1}^2
-                + [beta_i + (delta_i^+ + delta_i^- * g_{i,t-1}) * M_{i,t-1}] * h_{i,t-1}
-  where:
-    - M_{i,t-1} = mean_{j != i}( r_{j,t-1}^2 / h_{j,t-1} ) is the cross-market standardized volatility shock
-    - g_{i,t-1} in [0, 1] is the spillover activation gate:
-        * NET-GJR-Sym  (ablation): g_{i,t-1} = 0  (symmetric spillover only)
-        * NET-GJR-Hard (econometric): g_{i,t-1} = I(R_{net,t-1} < 0)  (hard downside market switch)
-        * NET-GJR-ML   (hybrid ML-econometrics): g_{i,t-1} = p_{i,t-1} in [0, 1], a causal regularized
-          logistic probability predicting whether univariate GJR-GARCH underestimates volatility risk
-          from cross-market breadth, spreads, and multi-scale volatility state.
+Proposed Parsimonious Equation (NET-GJR-D — adds only ONE parameter delta^- over GJR-GARCH):
+    h_{i,t} = omega_i + (alpha_i + gamma_i * I_{r_{i,t-1}<0}) * r_{i,t-1}^2
+              + [beta_i + delta_i^- * I(R_{net,t-1} < 0) * M_{i,t-1}] * h_{i,t-1}
+
+General Asymmetric Form (NET-GJR-Full — estimates both delta^+ and delta^- to verify downside dominance):
+    h_{i,t} = omega_i + (alpha_i + gamma_i * I_{r_{i,t-1}<0}) * r_{i,t-1}^2
+              + [beta_i + (delta_i^+ + delta_i^- * I(R_{net,t-1} < 0)) * M_{i,t-1}] * h_{i,t-1}
 """
 from __future__ import annotations
 
@@ -19,11 +14,12 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
+import torch
+import torch.nn as nn
+import xgboost as xgb
 from arch import arch_model
 from scipy.optimize import minimize
 from scipy.special import gammaln
-from sklearn.linear_model import LogisticRegression
-from sklearn.tree import DecisionTreeRegressor
 
 
 def fit_garch_family_multi(
@@ -35,15 +31,10 @@ def fit_garch_family_multi(
     o: int = 0,
     dist: str = "t",
 ) -> Dict[int, np.ndarray]:
-    """Walk-forward estimation of GARCH(1,1)-t, GJR-GARCH(1,1)-t (o=1), or EGARCH(1,1)-t.
-
-    Handles rare NaN returns (WTI on 2020-04-20/21) cleanly: excluded from arch fit and
-    treated as zero-innovation pass-through in the variance recursion.
-    """
+    """Walk-forward estimation of GARCH(1,1)-t, GJR-GARCH(1,1)-t (o=1), or EGARCH(1,1)-t."""
     n = len(returns)
     h_out = {h: np.full(n, np.nan, dtype=float) for h in horizons}
     r_pct_raw = returns * 100.0
-    r_pct_safe = np.where(np.isfinite(r_pct_raw), r_pct_raw, 0.0)
 
     for s in range(start_idx, n, step):
         end = min(s + step, n)
@@ -115,7 +106,7 @@ def fit_garch_family_multi(
 
 
 def fit_ewma_series(returns: np.ndarray, lam: float = 0.94, init_window: int = 250) -> np.ndarray:
-    """Strictly causal RiskMetrics EWMA variance forecast h_t using returns up to t-1."""
+    """Strictly causal RiskMetrics (1996) EWMA variance forecast h_t using returns up to t-1."""
     n = len(returns)
     out = np.full(n, np.nan, dtype=float)
     sig = float(np.nanvar(returns[:init_window]))
@@ -132,7 +123,7 @@ def fit_rolling_var_series(returns: np.ndarray, window: int = 250) -> np.ndarray
 
 
 class QLIKELogLinearModel:
-    """L2-regularized log-variance model minimizing exact QLIKE loss (for HAR-QLIKE & ML-Ridge-Vol)."""
+    """L2-regularized log-variance model minimizing exact QLIKE loss (HAR-QLIKE 2009 & SHAR 2015)."""
 
     def __init__(self, l2: float = 0.2, clip_f: float = 6.0, u_cap: float = 80.0):
         self.l2 = float(l2)
@@ -167,8 +158,7 @@ class QLIKELogLinearModel:
             grad_b = float(np.sum(dldf))
             return loss, np.concatenate([grad_w, [grad_b]])
 
-        theta0 = np.zeros(p + 1, dtype=float)
-        res = minimize(obj_and_grad, theta0, jac=True, method="L-BFGS-B")
+        res = minimize(obj_and_grad, np.zeros(p + 1, dtype=float), jac=True, method="L-BFGS-B")
         self.w_ = res.x[:p]
         self.b_ = float(res.x[p])
         return self
@@ -182,7 +172,7 @@ class QLIKELogLinearModel:
 def select_l2_direct_qlike(
     X_tr: np.ndarray,
     y_tr: np.ndarray,
-    l2_grid: Tuple[float, ...] = (0.005, 0.02, 0.1, 0.5, 2.0),
+    l2_grid: Tuple[float, ...] = (0.01, 0.05, 0.2, 1.0, 5.0),
     val_frac: float = 0.25,
 ) -> float:
     """Strictly causal chronological split inside training window to tune L2 fairly."""
@@ -204,109 +194,61 @@ def select_l2_direct_qlike(
     return best_l2
 
 
-class QLIKEBoostedDirectModel:
-    """Shallow Newton-step Gradient Boosting minimizing exact QLIKE loss on log-variance."""
+def fit_predict_xgb_qlike(X_tr: np.ndarray, y_tr: np.ndarray, X_te: np.ndarray) -> np.ndarray:
+    """Christensen, Siggaard & Veliyev (2023) style XGBoost with exact QLIKE custom objective."""
+    scale = float(np.median(np.maximum(y_tr, 1e-10)))
+    u = np.clip(np.maximum(y_tr, 1e-10) / scale, 1e-5, 80.0)
+    dtrain = xgb.DMatrix(X_tr, label=u)
+    dtest = xgb.DMatrix(X_te)
 
-    def __init__(
-        self,
-        n_estimators: int = 35,
-        learning_rate: float = 0.08,
-        max_depth: int = 2,
-        min_samples_leaf: int = 40,
-        l2_leaf: float = 10.0,
-        clip_f: float = 6.0,
-        u_cap: float = 80.0,
-        random_state: int = 42,
-    ):
-        self.n_estimators = n_estimators
-        self.learning_rate = learning_rate
-        self.max_depth = max_depth
-        self.min_samples_leaf = min_samples_leaf
-        self.l2_leaf = l2_leaf
-        self.clip_f = clip_f
-        self.u_cap = u_cap
-        self.random_state = random_state
-        self.scale_: float = 1.0
-        self.init_f_: float = 0.0
-        self.trees_: List[Tuple[DecisionTreeRegressor, Dict[int, float]]] = []
+    def qlike_obj(preds: np.ndarray, dmat: xgb.DMatrix) -> Tuple[np.ndarray, np.ndarray]:
+        y_u = dmat.get_label()
+        f = np.clip(preds, -6.0, 6.0)
+        u_exp = y_u * np.exp(-f)
+        return 1.0 - u_exp, np.maximum(u_exp, 1e-4)
 
-    def fit(self, X: np.ndarray, y: np.ndarray) -> "QLIKEBoostedDirectModel":
-        X = np.asarray(X, dtype=float)
-        y = np.maximum(np.asarray(y, dtype=float), 1e-10)
-        self.scale_ = float(np.median(y))
-        u = np.clip(y / self.scale_, 1e-5, self.u_cap)
-        self.init_f_ = float(np.clip(np.log(np.mean(u)), -2.0, 2.0))
-        f = np.full(len(u), self.init_f_, dtype=float)
-        self.trees_ = []
-
-        for m in range(self.n_estimators):
-            u_exp = u * np.exp(-np.clip(f, -6.0, 6.0))
-            grad = 1.0 - u_exp
-            hess = np.maximum(u_exp, 1e-4)
-            target = -grad / (hess + 1.0)
-            tree = DecisionTreeRegressor(
-                max_depth=self.max_depth,
-                min_samples_leaf=self.min_samples_leaf,
-                random_state=self.random_state + m,
-            )
-            tree.fit(X, target, sample_weight=hess)
-            leaves = tree.apply(X)
-            leaf_vals: Dict[int, float] = {}
-            for lid in np.unique(leaves):
-                idx = leaves == lid
-                step_val = -np.sum(grad[idx]) / (np.sum(hess[idx]) + self.l2_leaf)
-                leaf_vals[int(lid)] = float(np.clip(step_val, -1.5, 1.5))
-            upd = np.array([leaf_vals[int(lid)] for lid in leaves], dtype=float)
-            f = np.clip(f + self.learning_rate * upd, -self.clip_f, self.clip_f)
-            self.trees_.append((tree, leaf_vals))
-        return self
-
-    def predict_var(self, X: np.ndarray) -> np.ndarray:
-        X = np.asarray(X, dtype=float)
-        f = np.full(len(X), self.init_f_, dtype=float)
-        for tree, leaf_vals in self.trees_:
-            leaves = tree.apply(X)
-            upd = np.array([leaf_vals.get(int(lid), 0.0) for lid in leaves], dtype=float)
-            f = f + self.learning_rate * upd
-        return self.scale_ * np.exp(np.clip(f, -self.clip_f, self.clip_f))
+    params = {
+        "max_depth": 2,
+        "eta": 0.06,
+        "subsample": 0.8,
+        "colsample_bytree": 0.8,
+        "lambda": 10.0,
+        "min_child_weight": 30.0,
+        "seed": 42,
+        "nthread": 4,
+        "base_score": float(np.clip(np.log(np.mean(u)), -2.0, 2.0)),
+    }
+    bst = xgb.train(params, dtrain, num_boost_round=45, obj=qlike_obj, verbose_eval=False)
+    f_te = np.clip(bst.predict(dtest), -6.0, 6.0)
+    return scale * np.exp(f_te)
 
 
-def fit_ml_stress_gate(
-    X_state: np.ndarray,
-    r_target: np.ndarray,
-    h_base: np.ndarray,
-    start_idx: int,
-    step: int,
-) -> np.ndarray:
-    """Strictly causal ML gate p_{t} in [0, 1] predicting whether univariate GJR-GARCH
-    underestimates risk (r_t^2 > 1.5 * h_base_t) using lagged cross-market & regime state.
-    """
-    n = len(r_target)
-    p_gate = np.full(n, 0.5, dtype=float)
-    y_stress = (r_target ** 2 > 1.5 * np.maximum(h_base, 1e-10)).astype(float)
-    valid_row = np.isfinite(X_state).all(axis=1) & np.isfinite(r_target) & np.isfinite(h_base)
+def fit_predict_garch_nn_qlike(X_tr: np.ndarray, y_tr: np.ndarray, X_te: np.ndarray) -> np.ndarray:
+    """Kim & Won (2018) / Bucci (2020) style Neural Hybrid (PyTorch MLP minimizing exact QLIKE)."""
+    scale = float(np.median(np.maximum(y_tr, 1e-10)))
+    u = np.clip(np.maximum(y_tr, 1e-10) / scale, 1e-5, 80.0)
+    mu = X_tr.mean(0)
+    sd = np.where(X_tr.std(0) < 1e-8, 1.0, X_tr.std(0))
+    Xs_tr = np.clip((X_tr - mu) / sd, -6.0, 6.0)
+    Xs_te = np.clip((X_te - mu) / sd, -6.0, 6.0)
 
-    fit_start = start_idx + 250
-    for s in range(fit_start, n, step):
-        end = min(s + step, n)
-        tr_mask = valid_row[:s]
-        if tr_mask.sum() < 200 or y_stress[:s][tr_mask].mean() < 0.02:
-            continue
-        X_tr = X_state[:s][tr_mask]
-        y_tr = y_stress[:s][tr_mask].astype(int)
-        mu = X_tr.mean(axis=0)
-        sd = np.where(X_tr.std(axis=0) < 1e-8, 1.0, X_tr.std(axis=0))
-        Xs_tr = np.clip((X_tr - mu) / sd, -6.0, 6.0)
-        clf = LogisticRegression(C=0.2, class_weight="balanced", max_iter=500).fit(Xs_tr, y_tr)
-
-        X_te = X_state[s:end]
-        ok = np.isfinite(X_te).all(axis=1)
-        if ok.any():
-            Xs_te = np.clip((X_te[ok] - mu) / sd, -6.0, 6.0)
-            p_seg = np.full(end - s, 0.5, dtype=float)
-            p_seg[ok] = clf.predict_proba(Xs_te)[:, 1]
-            p_gate[s:end] = p_seg
-    return p_gate
+    torch.manual_seed(42)
+    p = Xs_tr.shape[1]
+    net = nn.Sequential(nn.Linear(p, 16), nn.SiLU(), nn.Dropout(0.1), nn.Linear(16, 1))
+    opt = torch.optim.AdamW(net.parameters(), lr=0.02, weight_decay=0.05)
+    xt = torch.tensor(Xs_tr, dtype=torch.float32)
+    ut = torch.tensor(u, dtype=torch.float32)
+    net.train()
+    for _ in range(45):
+        opt.zero_grad()
+        f = torch.clamp(net(xt).squeeze(-1), -6.0, 6.0)
+        loss = torch.mean(ut * torch.exp(-f) + f)
+        loss.backward()
+        opt.step()
+    net.eval()
+    with torch.no_grad():
+        f_te = torch.clamp(net(torch.tensor(Xs_te, dtype=torch.float32)).squeeze(-1), -6.0, 6.0).numpy()
+    return scale * np.exp(f_te)
 
 
 def fit_net_gjr_garch_multi(
@@ -316,14 +258,12 @@ def fit_net_gjr_garch_multi(
     start_idx: int,
     step: int,
     horizons: Tuple[int, ...] = (1, 5, 21),
-    use_asym_spillover: bool = True,
+    mode: str = "downside_only",
 ) -> Tuple[Dict[int, np.ndarray], np.ndarray]:
-    """Unified NET-GJR-GARCH estimator supporting Sym (g=0), Hard (g=I_{R_net<0}), and ML-Gate (g=p_t).
-
-    Equation:
-        h_{i,t} = omega + (alpha + gamma * I_{r_{i,t-1}<0}) * r_{i,t-1}^2
-                  + [beta + (delta_pos + delta_neg * g_{i,t-1}) * M_{i,t-1}] * h_{i,t-1}
-    Handles rare NaN returns cleanly (excluded from Student-t likelihood and pass-through in recursion).
+    """Unified NET-GJR-GARCH estimator:
+      - mode="sym"          : symmetric spillover only (delta^- = 0)
+      - mode="full"         : estimates both delta^+ and delta^- (verifies downside dominance)
+      - mode="downside_only": parsimonious NET-GJR-D (sets delta^+ = 0, adds only 1 param delta^-)
     """
     T = len(r)
     h_out = {h: np.full(T, np.nan, dtype=float) for h in horizons}
@@ -331,7 +271,6 @@ def fit_net_gjr_garch_multi(
     r_safe = np.where(r_ok, r, 0.0)
     r2 = r_safe ** 2
     neg = (r_safe < 0.0).astype(float)
-    # Equal-weighted cross-market standardized shock (ignoring any NaN peer on 2020-04-20/21)
     m_all = np.nanmean(peer_z2, axis=1)
     g_all = np.where(np.isfinite(gate_series), gate_series, 0.5)
 
@@ -343,35 +282,31 @@ def fit_net_gjr_garch_multi(
         h[0] = h0
         hv = h0
         for t in range(1, m):
+            spill = (dp + dn * g_l[t - 1]) * m_l[t - 1]
             if ok_l[t - 1]:
-                hv = (
-                    om
-                    + (al + ga * neg_l[t - 1]) * r2_l[t - 1]
-                    + (be + (dp + dn * g_l[t - 1]) * m_l[t - 1]) * hv
-                )
+                hv = om + (al + ga * neg_l[t - 1]) * r2_l[t - 1] + (be + spill) * hv
             else:
-                # Pass-through on missing WTI negative-price day using only peer spillover
-                hv = om + (be + (dp + dn * g_l[t - 1]) * m_l[t - 1]) * hv
+                hv = om + (be + spill) * hv
             h[t] = hv
         return np.array(h, dtype=float)
 
     def unpack(raw: np.ndarray) -> Tuple[float, float, float, float, float, float, float]:
         om = float(np.exp(np.clip(raw[0], -15.0, 5.0)) * 1e-5)
-        if use_asym_spillover:
+        if mode == "full":
             ex = np.exp(np.clip(raw[1:6], -10.0, 10.0))
             tot = 1.0 + float(np.sum(ex))
             al, ga_h, be, dp, dn_h = (ex / tot).tolist()
-            ga = 2.0 * ga_h
-            dn = 2.0 * dn_h
-            nu = float(2.5 + np.exp(np.clip(raw[6], -4.0, 4.0)))
-        else:
+            return om, al, 2.0 * ga_h, be, dp, 2.0 * dn_h, float(2.5 + np.exp(np.clip(raw[6], -4.0, 4.0)))
+        if mode == "downside_only":
             ex = np.exp(np.clip(raw[1:5], -10.0, 10.0))
             tot = 1.0 + float(np.sum(ex))
-            al, ga_h, be, dp = (ex / tot).tolist()
-            ga = 2.0 * ga_h
-            dn = 0.0
-            nu = float(2.5 + np.exp(np.clip(raw[5], -4.0, 4.0)))
-        return om, al, ga, be, dp, dn, nu
+            al, ga_h, be, dn_h = (ex / tot).tolist()
+            return om, al, 2.0 * ga_h, be, 0.0, 2.0 * dn_h, float(2.5 + np.exp(np.clip(raw[5], -4.0, 4.0)))
+        # mode == "sym"
+        ex = np.exp(np.clip(raw[1:5], -10.0, 10.0))
+        tot = 1.0 + float(np.sum(ex))
+        al, ga_h, be, dp = (ex / tot).tolist()
+        return om, al, 2.0 * ga_h, be, dp, 0.0, float(2.5 + np.exp(np.clip(raw[5], -4.0, 4.0)))
 
     def loss_fn(raw: np.ndarray, r2_s: np.ndarray, ok_mask: np.ndarray,
                 r2_l: List[float], ok_l: List[bool], neg_l: List[float],
@@ -380,8 +315,7 @@ def fit_net_gjr_garch_multi(
         h = run_rec(om, al, ga, be, dp, dn, r2_l, ok_l, neg_l, m_l, g_l, h0)
         if np.any(h <= 1e-12):
             return 1e9
-        h_v = h[ok_mask]
-        r2_v = r2_s[ok_mask]
+        h_v, r2_v = h[ok_mask], r2_s[ok_mask]
         c_nu = gammaln(0.5 * (nu + 1.0)) - gammaln(0.5 * nu) - 0.5 * np.log(np.pi * (nu - 2.0))
         ll = c_nu - 0.5 * np.log(h_v) - 0.5 * (nu + 1.0) * np.log1p(r2_v / ((nu - 2.0) * h_v))
         return float(-np.mean(ll))
@@ -389,38 +323,24 @@ def fit_net_gjr_garch_multi(
     fit_start = start_idx + 250
     prev_raw = (
         np.array([-0.5, -2.8, -3.2, 1.8, -3.5, -2.8, 1.5], dtype=float)
-        if use_asym_spillover
-        else np.array([-0.5, -2.8, -3.2, 1.8, -3.2, 1.5], dtype=float)
+        if mode == "full"
+        else np.array([-0.5, -2.8, -3.2, 1.8, -2.8, 1.5], dtype=float)
     )
     param_hist: List[Tuple[float, ...]] = []
 
     for s in range(fit_start, T, step):
         end = min(s + step, T)
-        valid = np.isfinite(m_all[:s])
-        idx0 = int(np.argmax(valid))
-
-        m_tr = np.where(np.isfinite(m_all[idx0:s]), m_all[idx0:s], 1.0)
+        idx0 = int(np.argmax(np.isfinite(m_all[:s])))
         m_full = np.where(np.isfinite(m_all[idx0:end]), m_all[idx0:end], 1.0)
-        g_tr = g_all[idx0:s]
         g_full = g_all[idx0:end]
-
-        r2_tr = r2[idx0:s]
-        ok_tr = r_ok[idx0:s]
+        r2_tr, ok_tr = r2[idx0:s], r_ok[idx0:s]
         h0 = float(np.nanvar(r[max(0, idx0 - 250):idx0 + 1]))
 
         res = minimize(
             loss_fn,
             prev_raw,
-            args=(
-                r2_tr,
-                ok_tr,
-                r2_tr.tolist(),
-                ok_tr.tolist(),
-                neg[idx0:s].tolist(),
-                m_tr.tolist(),
-                g_tr.tolist(),
-                h0,
-            ),
+            args=(r2_tr, ok_tr, r2_tr.tolist(), ok_tr.tolist(), neg[idx0:s].tolist(),
+                  m_full[:s - idx0].tolist(), g_full[:s - idx0].tolist(), h0),
             method="Nelder-Mead",
             options={"maxiter": 260, "xatol": 1e-3, "fatol": 1e-4},
         )
@@ -430,24 +350,19 @@ def fit_net_gjr_garch_multi(
 
         h_full = run_rec(
             om, al, ga, be, dp, dn,
-            r2[idx0:end].tolist(),
-            r_ok[idx0:end].tolist(),
-            neg[idx0:end].tolist(),
-            m_full.tolist(),
-            g_full.tolist(),
-            h0,
+            r2[idx0:end].tolist(), r_ok[idx0:end].tolist(), neg[idx0:end].tolist(),
+            m_full.tolist(), g_full.tolist(), h0,
         )
         h_seg = h_full[s - idx0:]
         h_out[1][s:end] = h_seg
 
-        g_mean = float(np.mean(g_tr))
+        g_mean = float(np.mean(g_full[:s - idx0]))
         persist = min(al + 0.5 * ga + be + dp + dn * g_mean, 0.995)
         for h in horizons:
             if h == 1:
                 continue
             for k, t in enumerate(range(s, end)):
-                hk = h_seg[k]
-                acc = hk
+                hk, acc = h_seg[k], h_seg[k]
                 for _ in range(1, h):
                     hk = om + persist * hk
                     acc += hk

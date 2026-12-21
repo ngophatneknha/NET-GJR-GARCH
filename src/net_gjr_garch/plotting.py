@@ -1,4 +1,4 @@
-﻿"""Publication-quality figures (300 DPI) for the v2 clean NET-GJR-GARCH paper."""
+﻿"""Publication-quality figures (300 DPI) for the v3 NET-GJR-D energy volatility paper."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -45,27 +45,28 @@ def generate_all_paper_figures(output_dir: str | Path = "outputs") -> list[Path]
     reg = pd.read_csv(out / "regime_results.csv")
 
     # ------------------------------------------------------------------
-    # Figure 1: Pooled QLIKE across 4 commodities for h = 1, 5, 21
+    # Figure 1: Pooled QLIKE across 4 commodities (12 models: 1986-2023 + NET-GJR-D)
     # ------------------------------------------------------------------
     models_plot = [
         "Rolling-250",
-        "ML-Boost-Vol",
-        "EWMA",
-        "ML-Ridge-Vol",
-        "GJR-GARCH(1,1)-t",
-        "GARCH(1,1)-t",
-        "EGARCH(1,1)-t",
-        "HAR-QLIKE",
+        "XGB-HAR (2023)",
+        "SHAR (2015)",
+        "GARCH-NN (2018)",
+        "EWMA (1996)",
+        "GJR-GARCH(1,1)-t (1993)",
+        "GARCH(1,1)-t (1986)",
+        "EGARCH(1,1)-t (1991)",
+        "HAR-QLIKE (2009)",
         "NET-GJR-Sym",
-        "NET-GJR-ML",
-        "NET-GJR-Hard",
+        "NET-GJR-Full",
+        "NET-GJR-D",
     ]
     colors = [
-        "#9E9E9E", "#B0BEC5", "#78909C", "#90A4AE",
-        "#455A64", "#546E7A", "#607D8B", "#2E7D32",
+        "#9E9E9E", "#7E57C2", "#AB47BC", "#5C6BC0",
+        "#78909C", "#455A64", "#546E7A", "#607D8B", "#2E7D32",
         "#F57C00", "#1976D2", "#0D47A1",
     ]
-    fig, axes = plt.subplots(1, 3, figsize=(13.8, 5.0), sharey=True)
+    fig, axes = plt.subplots(1, 3, figsize=(14.4, 5.4), sharey=True)
     for ax, h in zip(axes, (1, 5, 21)):
         sub = pooled[pooled["horizon"] == h].set_index("model").reindex(models_plot)
         y_pos = np.arange(len(models_plot))
@@ -77,15 +78,15 @@ def generate_all_paper_figures(output_dir: str | Path = "outputs") -> list[Path]
         ax.invert_yaxis()
         ax.set_title(f"Horizon h = {h} day{'s' if h > 1 else ''}")
         ax.set_xlabel("Mean QLIKE Loss (lower is better)")
-        x_max = vals.max() * 1.20
+        x_max = vals.max() * 1.21
         ax.set_xlim(0, x_max)
         for bar, v, mp in zip(bars, vals, mcs_p):
             star = " ★" if mp >= 0.99 else (" *" if mp >= 0.10 else "")
-            ax.text(v + x_max * 0.015, bar.get_y() + bar.get_height() / 2,
+            ax.text(v + x_max * 0.014, bar.get_y() + bar.get_height() / 2,
                     f"{v:.4f}{star}", va="center", ha="left", fontsize=8)
     fig.suptitle(
-        "Out-of-Sample Volatility Forecast Accuracy Pooled Across 4 Energy Commodities (2015–2026)\n"
-        "(★ = Rank #1 with MCS p = 1.00; * = Inside 90% Model Confidence Set)",
+        "Out-of-Sample Volatility Forecast Accuracy vs Classical (1986–2009) & Modern (2015–2023) Baselines\n"
+        "(Pooled Across 4 Energy Commodities, 2015–2026 | ★ = Rank #1 MCS p = 1.00; * = Inside 90% MCS)",
         fontsize=11.5, fontweight="bold", y=1.02,
     )
     fig.tight_layout()
@@ -95,9 +96,9 @@ def generate_all_paper_figures(output_dir: str | Path = "outputs") -> list[Path]
     saved.append(p1)
 
     # ------------------------------------------------------------------
-    # Figure 2: Asymmetric Cross-Market Spillover (NET-GJR-Hard: delta+ vs delta-)
+    # Figure 2: Asymmetric Cross-Market Spillover (NET-GJR-Full: delta+ vs delta-)
     # ------------------------------------------------------------------
-    ph = params[params["variant"] == "NET-GJR-Hard"].reset_index(drop=True)
+    ph = params[params["variant"] == "NET-GJR-Full"].reset_index(drop=True)
     fig, ax = plt.subplots(figsize=(8.6, 4.6))
     comms = ph["commodity"].tolist()
     x = np.arange(len(comms))
@@ -118,7 +119,7 @@ def generate_all_paper_figures(output_dir: str | Path = "outputs") -> list[Path]
     ax.set_xticks(x)
     ax.set_xticklabels(comms)
     ax.set_ylabel("Estimated Spillover Coefficient (mean ± 1 SD, 69 refits)")
-    ax.set_title("Asymmetric Cross-Market Volatility Spillover in Energy Markets (NET-GJR-Hard)")
+    ax.set_title("Asymmetric Cross-Market Volatility Spillover Justifying Parsimonious NET-GJR-D")
     ax.set_ylim(0, max(dn + dn_sd) * 1.28)
     ax.legend(frameon=True, facecolor="white", loc="upper right")
     fig.tight_layout()
@@ -130,7 +131,7 @@ def generate_all_paper_figures(output_dir: str | Path = "outputs") -> list[Path]
     # ------------------------------------------------------------------
     # Figure 3: Static-FHS vs Adaptive Conformal FHS (95% Coverage & Kupiec p-value)
     # ------------------------------------------------------------------
-    iv95 = iv[(iv["level_pct"] == 95) & (iv["model"] == "NET-GJR-Hard")]
+    iv95 = iv[(iv["level_pct"] == 95) & (iv["model"] == "NET-GJR-D")]
     st = iv95[iv95["method"] == "Static-FHS"].set_index("commodity").reindex(comms)
     ad = iv95[iv95["method"] == "Adaptive-FHS"].set_index("commodity").reindex(comms)
 
@@ -138,17 +139,17 @@ def generate_all_paper_figures(output_dir: str | Path = "outputs") -> list[Path]
     x = np.arange(len(comms))
     bw = 0.34
     ax1.axhline(95.0, color="#2E7D32", ls="--", lw=1.2, label="Nominal Target (95.0%)")
-    ax1.bar(x - bw / 2, st["coverage"] * 100, width=bw, color="#90A4AE", label="Static FHS (300d)")
+    ax1.bar(x - bw / 2, st["coverage"] * 100, width=bw, color="#90A4AE", label="Static FHS (1999)")
     ax1.bar(x + bw / 2, ad["coverage"] * 100, width=bw, color="#1565C0", label="Adaptive Conformal FHS")
     ax1.set_xticks(x)
     ax1.set_xticklabels(comms, rotation=12)
     ax1.set_ylim(93.0, 95.6)
     ax1.set_ylabel("Empirical Coverage (%)")
-    ax1.set_title("95% Price Interval Coverage (NET-GJR-Hard)")
+    ax1.set_title("95% Price Interval Coverage (NET-GJR-D)")
     ax1.legend(loc="lower right", frameon=True, facecolor="white")
 
     ax2.axhline(0.05, color="#C62828", ls="--", lw=1.2, label="5% Rejection Threshold")
-    ax2.bar(x - bw / 2, st["kupiec_p_interval"], width=bw, color="#90A4AE", label="Static FHS (300d)")
+    ax2.bar(x - bw / 2, st["kupiec_p_interval"], width=bw, color="#90A4AE", label="Static FHS (1999)")
     ax2.bar(x + bw / 2, ad["kupiec_p_interval"], width=bw, color="#1565C0", label="Adaptive Conformal FHS")
     ax2.set_xticks(x)
     ax2.set_xticklabels(comms, rotation=12)
@@ -165,14 +166,14 @@ def generate_all_paper_figures(output_dir: str | Path = "outputs") -> list[Path]
     # ------------------------------------------------------------------
     # Figure 4: Brent Crude 95% Adaptive-FHS Price Prediction Interval (2020-2026)
     # ------------------------------------------------------------------
-    iv_net = pd.read_csv(out / "forecasts" / "brent_price_interval95_NET-GJR-Hard.csv", parse_dates=["date"])
+    iv_net = pd.read_csv(out / "forecasts" / "brent_price_interval95_NET-GJR-D.csv", parse_dates=["date"])
     iv_roll = pd.read_csv(out / "forecasts" / "brent_price_interval95_Rolling-250.csv", parse_dates=["date"])
     iv_net = iv_net[iv_net["date"] >= "2020-01-01"]
     iv_roll = iv_roll[iv_roll["date"] >= "2020-01-01"]
 
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(11.5, 6.2), sharex=True, gridspec_kw={"height_ratios": [2.2, 1.0]})
     ax1.fill_between(iv_net["date"], iv_net["lo_95"], iv_net["hi_95"], color="#1565C0", alpha=0.22,
-                     label="NET-GJR-Hard 95% Price Interval (Adaptive Conformal FHS)")
+                     label="NET-GJR-D 95% Price Interval (Adaptive Conformal FHS)")
     ax1.plot(iv_net["date"], iv_net["price"], color="#111111", lw=1.0, label="Actual Brent Spot Price (USD/bbl)")
     ax1.set_ylabel("Brent Price (USD/barrel)")
     ax1.set_title("Brent Crude Out-of-Sample 95% Price Prediction Interval (2020–2026)")
@@ -180,7 +181,7 @@ def generate_all_paper_figures(output_dir: str | Path = "outputs") -> list[Path]
 
     w_net = (iv_net["hi_95"] - iv_net["lo_95"]) / iv_net["price"] * 100.0
     w_roll = (iv_roll["hi_95"] - iv_roll["lo_95"]) / iv_roll["price"] * 100.0
-    ax2.plot(iv_net["date"], w_net, color="#1565C0", lw=1.1, label="NET-GJR-Hard Width (%)")
+    ax2.plot(iv_net["date"], w_net, color="#1565C0", lw=1.1, label="NET-GJR-D Width (%)")
     ax2.plot(iv_roll["date"], w_roll, color="#9E9E9E", lw=1.0, ls="--", label="Rolling-250 Width (%)")
     ax2.set_ylabel("Interval Width\n(% of Price)")
     ax2.set_xlabel("Date")
@@ -192,24 +193,25 @@ def generate_all_paper_figures(output_dir: str | Path = "outputs") -> list[Path]
     saved.append(p4)
 
     # ------------------------------------------------------------------
-    # Figure 5: Subperiod & Regime Robustness (h = 21 & h = 5 QLIKE % vs GJR-GARCH)
+    # Figure 5: Subperiod & Regime Robustness (NET-GJR-D vs Modern Baselines)
     # ------------------------------------------------------------------
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.2, 4.5))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.6, 4.5))
     sp_order = ["Pre-COVID (2015-2019)", "Crisis (2020-2022)", "Recent (2023-2026)"]
     sp21 = subp[(subp["horizon"] == 21) & (subp["subperiod"].isin(sp_order))].pivot_table(
         index="subperiod", columns="model", values="imp_vs_gjr_pct", aggfunc="mean"
     ).reindex(sp_order)
     x = np.arange(len(sp_order))
-    bw = 0.25
+    bw = 0.20
     ax1.axhline(0, color="black", lw=0.8)
-    ax1.bar(x - bw, sp21["HAR-QLIKE"], width=bw, color="#2E7D32", label="HAR-QLIKE")
-    ax1.bar(x, sp21["NET-GJR-Sym"], width=bw, color="#F57C00", label="NET-GJR-Sym (ablation)")
-    ax1.bar(x + bw, sp21["NET-GJR-Hard"], width=bw, color="#0D47A1", label="NET-GJR-Hard (proposed)")
+    ax1.bar(x - 1.5 * bw, sp21["HAR-QLIKE (2009)"], width=bw, color="#2E7D32", label="HAR-QLIKE (2009)")
+    ax1.bar(x - 0.5 * bw, sp21["GARCH-NN (2018)"], width=bw, color="#5C6BC0", label="GARCH-NN (2018)")
+    ax1.bar(x + 0.5 * bw, sp21["XGB-HAR (2023)"], width=bw, color="#7E57C2", label="XGB-HAR (2023)")
+    ax1.bar(x + 1.5 * bw, sp21["NET-GJR-D"], width=bw, color="#0D47A1", label="NET-GJR-D (proposed)")
     ax1.set_xticks(x)
     ax1.set_xticklabels(["Pre-COVID\n(2015–2019)", "Crisis\n(2020–2022)", "Recent\n(2023–2026)"])
     ax1.set_ylabel("QLIKE Improvement vs GJR-GARCH (%)")
     ax1.set_title("Stability Across Market Eras (h = 21 days)")
-    ax1.legend(loc="upper left", frameon=True, facecolor="white")
+    ax1.legend(loc="lower right", frameon=True, facecolor="white", fontsize=8)
 
     rg_order = ["Low-Vol (Calm)", "Mid-Vol (Normal)", "High-Vol (Stress)"]
     rg5 = reg[reg["horizon"] == 5].pivot_table(
@@ -217,14 +219,15 @@ def generate_all_paper_figures(output_dir: str | Path = "outputs") -> list[Path]
     ).reindex(rg_order)
     x2 = np.arange(len(rg_order))
     ax2.axhline(0, color="black", lw=0.8)
-    ax2.bar(x2 - bw, rg5["HAR-QLIKE"], width=bw, color="#2E7D32", label="HAR-QLIKE")
-    ax2.bar(x2, rg5["NET-GJR-Sym"], width=bw, color="#F57C00", label="NET-GJR-Sym (ablation)")
-    ax2.bar(x2 + bw, rg5["NET-GJR-Hard"], width=bw, color="#0D47A1", label="NET-GJR-Hard (proposed)")
+    ax2.bar(x2 - 1.5 * bw, rg5["HAR-QLIKE (2009)"], width=bw, color="#2E7D32", label="HAR-QLIKE (2009)")
+    ax2.bar(x2 - 0.5 * bw, rg5["GARCH-NN (2018)"], width=bw, color="#5C6BC0", label="GARCH-NN (2018)")
+    ax2.bar(x2 + 0.5 * bw, rg5["XGB-HAR (2023)"], width=bw, color="#7E57C2", label="XGB-HAR (2023)")
+    ax2.bar(x2 + 1.5 * bw, rg5["NET-GJR-D"], width=bw, color="#0D47A1", label="NET-GJR-D (proposed)")
     ax2.set_xticks(x2)
     ax2.set_xticklabels(["Low-Vol\n(Calm)", "Mid-Vol\n(Normal)", "High-Vol\n(Stress)"])
     ax2.set_ylabel("QLIKE Improvement vs GJR-GARCH (%)")
     ax2.set_title("Stability Across Volatility Regimes (h = 5 days)")
-    ax2.legend(loc="upper right", frameon=True, facecolor="white")
+    ax2.legend(loc="lower left", frameon=True, facecolor="white", fontsize=8)
 
     fig.tight_layout()
     p5 = fig_dir / "fig5_subperiod_regime_robustness.png"
@@ -236,6 +239,5 @@ def generate_all_paper_figures(output_dir: str | Path = "outputs") -> list[Path]
 
 
 if __name__ == "__main__":
-    paths = generate_all_paper_figures()
-    for p in paths:
+    for p in generate_all_paper_figures():
         print("Saved:", p)

@@ -1,7 +1,7 @@
-﻿{
-  "version": "v2-clean-audit-resolved",
-  "model_family": "NET-GJR-GARCH (Sym / Hard / ML-Stress-Gate)",
-  "dataset": "data/raw/data sau x\u1eed l\u00fd.csv",
+{
+  "version": "v3-modern-baselines-2015-2023",
+  "proposed_model": "NET-GJR-D (Parsimonious Downside-Spillover GJR-GARCH-t)",
+  "dataset": "data/raw/energy_commodities_2007_2026.csv",
   "date_start": "2007-01-03",
   "date_end": "2026-09-22",
   "n_total_days": 4890,
