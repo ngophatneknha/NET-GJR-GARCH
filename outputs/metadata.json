@@ -1,0 +1,34 @@
+﻿{
+  "version": "v2-clean-audit-resolved",
+  "model_family": "NET-GJR-GARCH (Sym / Hard / ML-Stress-Gate)",
+  "dataset": "data/raw/data sau x\u1eed l\u00fd.csv",
+  "date_start": "2007-01-03",
+  "date_end": "2026-09-22",
+  "n_total_days": 4890,
+  "oos_start_date": "2015-01-02",
+  "masked_nonpositive_entries": {
+    "wti_price": [
+      "2020-04-20"
+    ]
+  },
+  "target_commodities": [
+    "wti_price",
+    "brent_price",
+    "heating_oil_price",
+    "jet_fuel_price"
+  ],
+  "all_commodities_for_spillover": [
+    "wti_price",
+    "brent_price",
+    "heating_oil_price",
+    "jet_fuel_price",
+    "gasoline_price",
+    "henry_hub_price"
+  ],
+  "horizons": [
+    1,
+    5,
+    21
+  ],
+  "refit_step": 60
+}
