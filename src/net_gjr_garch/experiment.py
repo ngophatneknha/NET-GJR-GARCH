@@ -40,6 +40,7 @@ from net_gjr_garch.models import (
     fit_ewma_series,
     fit_garch_family_multi,
     fit_net_gjr_garch_multi,
+    fit_ovx_garch_multi,
     fit_predict_garch_nn_qlike,
     fit_predict_xgb_qlike,
     fit_rolling_var_series,
@@ -71,6 +72,8 @@ MODEL_ORDER: List[str] = [
     "NET-GJR-Full",
     "NET-GJR-D",
     "DS-NET-GARCH",
+    "GJR-OVX",
+    "DS-NET-GARCH-OVX",
 ]
 
 
@@ -197,10 +200,11 @@ def _compute_price_intervals(
 
 def run_full_volatility_paper(
     csv_path: str | Path = "data/raw/energy_commodities_2007_2026.csv",
+    ovx_path: str | Path = "data/raw/ovx_cboe_2009_2026.csv",
     output_dir: str | Path = "outputs",
     refit_step: int = 60,
 ) -> Dict[str, pd.DataFrame]:
-    """Run the complete v3 study with classical (1986-2009), modern (2015-2023), and proposed NET-GJR-D."""
+    """Run the complete study with classical (1986-2009), modern (2015-2023), DS-NET-GARCH, and OVX models."""
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
     (out / "forecasts").mkdir(exist_ok=True)
@@ -209,6 +213,12 @@ def run_full_volatility_paper(
     dates = dataset.dates
     ret_df = dataset.returns
     n = len(dates)
+
+    # Strictly causal CBOE OVX daily implied variance: V_t = (OVX_t / 100)^2 / 252
+    ovx_raw = pd.read_csv(ovx_path)
+    ovx_raw["DATE"] = pd.to_datetime(ovx_raw["DATE"])
+    ovx_s = ovx_raw.sort_values("DATE").set_index("DATE")["OVX"].reindex(dates).ffill()
+    ovx_var = ((ovx_s / 100.0) ** 2 / 252.0).to_numpy()
 
     garch_start = 500
     oos_start = int(np.searchsorted(dates, pd.Timestamp("2015-01-01")))
@@ -290,8 +300,14 @@ def run_full_volatility_paper(
         ds_net_multi, p_ds = fit_ds_net_garch_multi(
             r_arr, z2_df[peers].to_numpy(), hard_gate, garch_start, refit_step, HORIZONS
         )
+        gjr_ovx_multi, p_go = fit_ovx_garch_multi(
+            r_arr, z2_df[peers].to_numpy(), hard_gate, ovx_var, use_ds_net=False, step=refit_step, horizons=HORIZONS
+        )
+        ds_ovx_multi, p_do = fit_ovx_garch_multi(
+            r_arr, z2_df[peers].to_numpy(), hard_gate, ovx_var, use_ds_net=True, step=refit_step, horizons=HORIZONS
+        )
 
-        # Record structural parameters for NET-GJR-Full, NET-GJR-D, and DS-NET-GARCH
+        # Record structural parameters for NET-GJR-Full, NET-GJR-D, DS-NET-GARCH, and DS-NET-GARCH-OVX
         for vname, ph in (("NET-GJR-Full", p_full), ("NET-GJR-D", p_d)):
             pm = ph.mean(axis=0)
             ps = ph.std(axis=0)
@@ -308,6 +324,7 @@ def run_full_volatility_paper(
                     "delta_neg_mean": float(pm[5]),
                     "delta_neg_std": float(ps[5]),
                     "kappa_mean": 0.0,
+                    "theta_ovx_mean": 0.0,
                     "pct_refits_neg_gt_pos": float(100.0 * np.mean(ph[:, 5] > ph[:, 4])),
                     "nu_mean": float(pm[6]),
                     "n_refits": int(len(ph)),
@@ -328,9 +345,31 @@ def run_full_volatility_paper(
                 "delta_neg_mean": float(pm_ds[4]),
                 "delta_neg_std": float(ps_ds[4]),
                 "kappa_mean": float(pm_ds[5]),
+                "theta_ovx_mean": 0.0,
                 "pct_refits_neg_gt_pos": 100.0,
                 "nu_mean": float(pm_ds[6]),
                 "n_refits": int(len(p_ds)),
+            }
+        )
+        pm_do = p_do.mean(axis=0)
+        ps_do = p_do.std(axis=0)
+        param_rows.append(
+            {
+                "commodity": label,
+                "variant": "DS-NET-GARCH-OVX",
+                "omega_1e5_mean": float(pm_do[0] * 1e5),
+                "alpha_mean": float(pm_do[1]),
+                "gamma_mean": float(pm_do[2]),
+                "beta_mean": float(pm_do[3]),
+                "delta_pos_mean": 0.0,
+                "delta_pos_std": 0.0,
+                "delta_neg_mean": float(pm_do[4]),
+                "delta_neg_std": float(ps_do[4]),
+                "kappa_mean": float(pm_do[5]),
+                "theta_ovx_mean": float(pm_do[6]),
+                "pct_refits_neg_gt_pos": 100.0,
+                "nu_mean": float(pm_do[7]),
+                "n_refits": int(len(p_do)),
             }
         )
 
@@ -368,6 +407,8 @@ def run_full_volatility_paper(
                 "NET-GJR-Full": net_full_multi[h],
                 "NET-GJR-D": net_d_multi[h],
                 "DS-NET-GARCH": ds_net_multi[h],
+                "GJR-OVX": gjr_ovx_multi[h],
+                "DS-NET-GARCH-OVX": ds_ovx_multi[h],
             }
 
             eval_mask = (np.arange(n) >= oos_start) & np.isfinite(y_target)
@@ -454,7 +495,7 @@ def run_full_volatility_paper(
                 if sp_mask.sum() < 60:
                     continue
                 q_b = qlike_map["GJR-GARCH(1,1)-t (1993)"][sp_mask]
-                for mname in ("GJR-GARCH(1,1)-t (1993)", "HAR-QLIKE (2009)", "SHAR (2015)", "GARCH-NN (2018)", "XGB-HAR (2023)", "NET-GJR-Sym", "NET-GJR-D", "DS-NET-GARCH"):
+                for mname in ("GJR-GARCH(1,1)-t (1993)", "HAR-QLIKE (2009)", "SHAR (2015)", "GARCH-NN (2018)", "XGB-HAR (2023)", "DS-NET-GARCH", "GJR-OVX", "DS-NET-GARCH-OVX"):
                     q_s = qlike_map[mname][sp_mask]
                     dm_s, p_s = (0.0, 1.0) if mname == "GJR-GARCH(1,1)-t (1993)" else diebold_mariano_test(q_s, q_b, horizon=h)
                     subperiod_rows.append(
@@ -484,7 +525,7 @@ def run_full_volatility_paper(
                 if rm.sum() < 50:
                     continue
                 q_b = qlike_map["GJR-GARCH(1,1)-t (1993)"][rm]
-                for mname in ("GJR-GARCH(1,1)-t (1993)", "HAR-QLIKE (2009)", "GARCH-NN (2018)", "XGB-HAR (2023)", "NET-GJR-Sym", "NET-GJR-D", "DS-NET-GARCH"):
+                for mname in ("GJR-GARCH(1,1)-t (1993)", "HAR-QLIKE (2009)", "GARCH-NN (2018)", "XGB-HAR (2023)", "DS-NET-GARCH", "GJR-OVX", "DS-NET-GARCH-OVX"):
                     q_r = qlike_map[mname][rm]
                     dm_r, p_r = (0.0, 1.0) if mname == "GJR-GARCH(1,1)-t (1993)" else diebold_mariano_test(q_r, q_b, horizon=h)
                     regime_rows.append(
@@ -508,7 +549,7 @@ def run_full_volatility_paper(
                             px_arr, r_arr, models_h["GJR-GARCH(1,1)-t (1993)"], eval_mask,
                             alpha=alpha, calib_window=300, adaptive_gamma=gamma_aci,
                         )
-                        for mname in ("Rolling-250", "GARCH(1,1)-t (1986)", "GJR-GARCH(1,1)-t (1993)", "HAR-QLIKE (2009)", "GARCH-NN (2018)", "XGB-HAR (2023)", "NET-GJR-D", "DS-NET-GARCH"):
+                        for mname in ("Rolling-250", "GARCH(1,1)-t (1986)", "GJR-GARCH(1,1)-t (1993)", "HAR-QLIKE (2009)", "GARCH-NN (2018)", "XGB-HAR (2023)", "DS-NET-GARCH", "GJR-OVX", "DS-NET-GARCH-OVX"):
                             iv = _compute_price_intervals(
                                 px_arr, r_arr, models_h[mname], eval_mask,
                                 alpha=alpha, calib_window=300, adaptive_gamma=gamma_aci,
@@ -537,7 +578,7 @@ def run_full_volatility_paper(
                                     "avg_width_pct": iv["avg_width_pct"],
                                 }
                             )
-                            if method_name == "Adaptive-FHS" and alpha == 0.05 and mname in ("Rolling-250", "GJR-GARCH(1,1)-t (1993)", "NET-GJR-D", "DS-NET-GARCH"):
+                            if method_name == "Adaptive-FHS" and alpha == 0.05 and mname in ("Rolling-250", "GJR-GARCH(1,1)-t (1993)", "DS-NET-GARCH", "DS-NET-GARCH-OVX"):
                                 vm = iv["_valid_mask"]
                                 safe_name = "GJR-GARCH" if mname.startswith("GJR") else mname
                                 pd.DataFrame(

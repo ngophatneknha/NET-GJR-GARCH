@@ -40,7 +40,8 @@ def main() -> None:
     order = [
         "Rolling-250", "EWMA (1996)", "GARCH(1,1)-t (1986)", "EGARCH(1,1)-t (1991)",
         "GJR-GARCH(1,1)-t (1993)", "HAR-QLIKE (2009)", "SHAR (2015)",
-        "GARCH-NN (2018)", "XGB-HAR (2023)", "NET-GJR-Sym", "NET-GJR-Full", "NET-GJR-D", "DS-NET-GARCH",
+        "GARCH-NN (2018)", "XGB-HAR (2023)", "NET-GJR-Sym", "NET-GJR-Full",
+        "NET-GJR-D", "DS-NET-GARCH", "GJR-OVX", "DS-NET-GARCH-OVX",
     ]
     for m in order:
         cells = [m.replace("_", r"\_")]
@@ -83,7 +84,7 @@ def main() -> None:
         r"Commodity & Model & Coverage & Kupiec $p$ & CC $p$ & Winkler (\%) & DM $p$ vs GJR \\",
         r"\midrule",
     ])
-    iv95 = iv[(iv["method"] == "Adaptive-FHS") & (iv["level_pct"] == 95) & (iv["model"].isin(["GJR-GARCH(1,1)-t (1993)", "GARCH-NN (2018)", "XGB-HAR (2023)", "NET-GJR-D", "DS-NET-GARCH"]))]
+    iv95 = iv[(iv["method"] == "Adaptive-FHS") & (iv["level_pct"] == 95) & (iv["model"].isin(["GJR-GARCH(1,1)-t (1993)", "GARCH-NN (2018)", "XGB-HAR (2023)", "GJR-OVX", "DS-NET-GARCH", "DS-NET-GARCH-OVX"]))]
     for _, r in iv95.iterrows():
         lines.append(
             f"{r['commodity']} & {r['model']} & {r['coverage']*100:.2f}\\% & {r['kupiec_p_interval']:.3f} "

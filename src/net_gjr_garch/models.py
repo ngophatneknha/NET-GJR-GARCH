@@ -372,6 +372,7 @@ def fit_net_gjr_garch_multi(
     return h_out, np.array(param_hist, dtype=float)
 
 
+
 def fit_ds_net_garch_multi(
     r: np.ndarray,
     peer_z2: np.ndarray,
@@ -493,6 +494,155 @@ def fit_ds_net_garch_multi(
                 hk, acc = h_seg[k], h_seg[k]
                 for _ in range(1, h):
                     hk = om + persist * hk
+                    acc += hk
+                h_out[h][t] = acc / h
+
+    return h_out, np.array(param_hist, dtype=float)
+
+
+def fit_ovx_garch_multi(
+    r: np.ndarray,
+    peer_z2: np.ndarray,
+    gate_series: np.ndarray,
+    ovx_var: np.ndarray,
+    use_ds_net: bool = True,
+    step: int = 60,
+    horizons: Tuple[int, ...] = (1, 5, 21),
+    smooth_slope: float = 1.5,
+) -> Tuple[Dict[int, np.ndarray], np.ndarray]:
+    """Fit either GJR-OVX (use_ds_net=False, fair OVX control) or DS-NET-GARCH-OVX (use_ds_net=True).
+
+    DS-NET-GARCH-OVX equation (strictly causal: uses OVX_{t-1} to forecast day t):
+        h_{i,t} = omega_i
+                  + [alpha_i + gamma_i / (1 + exp(c * z_{i,t-1}))] * [r_{i,t-1}^2 / (1 + kappa_i * z_{i,t-1}^2)]
+                  + [beta_i + delta_i^- * I(R_{net,t-1} < 0) * M_{i,t-1}] * h_{i,t-1}
+                  + theta_i * V_{t-1}^{OVX}
+    where V_{t-1}^{OVX} = (OVX_{t-1} / 100)^2 / 252 is daily option-implied variance.
+
+    Returns:
+        h_out: dict {horizon: variance forecast array}
+        param_hist: array (n_refits, 8) -> (omega, alpha, gamma, beta, delta_neg, kappa, theta_ovx, nu)
+    """
+    T = len(r)
+    h_out = {h: np.full(T, np.nan, dtype=float) for h in horizons}
+    r_ok = np.isfinite(r)
+    r_safe = np.where(r_ok, r, 0.0)
+    r2 = r_safe ** 2
+    neg = (r_safe < 0.0).astype(float)
+    m_all = np.nanmean(peer_z2, axis=1)
+    g_all = np.where(np.isfinite(gate_series), gate_series, 0.5)
+    ovx_start = int(np.argmax(np.isfinite(ovx_var)))
+    exp_fn, sqrt_fn = math.exp, math.sqrt
+
+    def run_rec(om: float, al: float, ga: float, be: float, dn: float, kappa: float, theta: float,
+                r_l: List[float], r2_l: List[float], ok_l: List[bool], neg_l: List[float],
+                m_l: List[float], g_l: List[float], ov_l: List[float], h0: float) -> np.ndarray:
+        m = len(r2_l)
+        h = [0.0] * m
+        h[0] = h0
+        hv = h0
+        for t in range(1, m):
+            ov_term = theta * ov_l[t - 1]
+            if use_ds_net:
+                spill = dn * g_l[t - 1] * m_l[t - 1]
+                if ok_l[t - 1]:
+                    r2_p = r2_l[t - 1]
+                    z2 = r2_p / hv
+                    shock = r2_p / (1.0 + kappa * z2)
+                    z = r_l[t - 1] / sqrt_fn(hv)
+                    if z > 10.0:
+                        z = 10.0
+                    elif z < -10.0:
+                        z = -10.0
+                    lev = 1.0 / (1.0 + exp_fn(smooth_slope * z))
+                    hv = om + (al + ga * lev) * shock + (be + spill) * hv + ov_term
+                else:
+                    hv = om + (be + spill) * hv + ov_term
+            else:
+                if ok_l[t - 1]:
+                    hv = om + (al + ga * neg_l[t - 1]) * r2_l[t - 1] + be * hv + ov_term
+                else:
+                    hv = om + be * hv + ov_term
+            if hv < 1e-10:
+                hv = 1e-10
+            h[t] = hv
+        return np.array(h, dtype=float)
+
+    def unpack(raw: np.ndarray) -> Tuple[float, float, float, float, float, float, float, float]:
+        om = float(math.exp(max(-16.0, min(4.0, float(raw[0])))) * 1e-5)
+        if use_ds_net:
+            ex = np.exp(np.clip(raw[1:6], -10.0, 10.0))
+            tot = 1.0 + float(np.sum(ex))
+            al, ga_h, be, dn_h, theta = (ex / tot).tolist()
+            nu = float(2.5 + math.exp(max(-4.0, min(4.0, float(raw[6])))))
+            kappa = float(math.exp(max(-8.0, min(1.0, float(raw[7])))))
+            return om, al, 2.0 * ga_h, be, 2.0 * dn_h, kappa, theta, nu
+        ex = np.exp(np.clip(raw[1:5], -10.0, 10.0))
+        tot = 1.0 + float(np.sum(ex))
+        al, ga_h, be, theta = (ex / tot).tolist()
+        nu = float(2.5 + math.exp(max(-4.0, min(4.0, float(raw[5])))))
+        return om, al, 2.0 * ga_h, be, 0.0, 0.0, theta, nu
+
+    def loss_fn(raw: np.ndarray, r2_s: np.ndarray, ok_mask: np.ndarray,
+                r_l: List[float], r2_l: List[float], ok_l: List[bool], neg_l: List[float],
+                m_l: List[float], g_l: List[float], ov_l: List[float], h0: float) -> float:
+        om, al, ga, be, dn, kappa, theta, nu = unpack(raw)
+        h = run_rec(om, al, ga, be, dn, kappa, theta, r_l, r2_l, ok_l, neg_l, m_l, g_l, ov_l, h0)
+        if np.any(h <= 1e-12):
+            return 1e9
+        hv, r2v = h[ok_mask], r2_s[ok_mask]
+        c_nu = gammaln(0.5 * (nu + 1.0)) - gammaln(0.5 * nu) - 0.5 * np.log(np.pi * (nu - 2.0))
+        return float(-np.mean(c_nu - 0.5 * np.log(hv) - 0.5 * (nu + 1.0) * np.log1p(r2v / ((nu - 2.0) * hv))))
+
+    prev_raw = (
+        np.array([-1.5, -2.8, -3.0, 1.4, -3.0, -0.8, 1.5, -2.5], dtype=float)
+        if use_ds_net
+        else np.array([-1.5, -2.8, -3.0, 1.4, -0.8, 1.5], dtype=float)
+    )
+    fit_start = max(ovx_start + 300, 1000)
+    param_hist: List[Tuple[float, ...]] = []
+
+    for s in range(fit_start, T, step):
+        end = min(s + step, T)
+        idx0 = max(ovx_start, int(np.argmax(np.isfinite(m_all[:s]))))
+        m_full = np.where(np.isfinite(m_all[idx0:end]), m_all[idx0:end], 1.0)
+        g_full = g_all[idx0:end]
+        ov_full = np.where(np.isfinite(ovx_var[idx0:end]), ovx_var[idx0:end], np.nanmedian(ovx_var[idx0:s]))
+        r2_tr, ok_tr = r2[idx0:s], r_ok[idx0:s]
+        h0 = float(np.nanvar(r[max(0, idx0 - 250):idx0 + 1]))
+
+        res = minimize(
+            loss_fn,
+            prev_raw,
+            args=(r2_tr, ok_tr, r_safe[idx0:s].tolist(), r2_tr.tolist(), ok_tr.tolist(),
+                  neg[idx0:s].tolist(), m_full[:s - idx0].tolist(), g_full[:s - idx0].tolist(),
+                  ov_full[:s - idx0].tolist(), h0),
+            method="Nelder-Mead",
+            options={"maxiter": 280, "xatol": 1e-3, "fatol": 1e-4},
+        )
+        prev_raw = res.x
+        om, al, ga, be, dn, kappa, theta, nu = unpack(prev_raw)
+        param_hist.append((om, al, ga, be, dn, kappa, theta, nu))
+
+        h_full = run_rec(
+            om, al, ga, be, dn, kappa, theta,
+            r_safe[idx0:end].tolist(), r2[idx0:end].tolist(), r_ok[idx0:end].tolist(),
+            neg[idx0:end].tolist(), m_full.tolist(), g_full.tolist(), ov_full.tolist(), h0,
+        )
+        h_seg = h_full[s - idx0:]
+        h_out[1][s:end] = h_seg
+
+        d_eff = 1.0 / (1.0 + 1.5 * kappa) if use_ds_net else 1.0
+        g_mean = float(np.mean(g_full[:s - idx0]))
+        persist = min((al + 0.5 * ga) * d_eff + be + dn * g_mean, 0.992)
+        for h in horizons:
+            if h == 1:
+                continue
+            for k, t in enumerate(range(s, end)):
+                hk, acc = h_seg[k], h_seg[k]
+                ov_anchor = theta * ov_full[(s - idx0) + k - 1]
+                for _ in range(1, h):
+                    hk = om + persist * hk + ov_anchor
                     acc += hk
                 h_out[h][t] = acc / h
 

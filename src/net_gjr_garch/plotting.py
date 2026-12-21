@@ -57,15 +57,15 @@ def generate_all_paper_figures(output_dir: str | Path = "outputs") -> list[Path]
         "GARCH(1,1)-t (1986)",
         "EGARCH(1,1)-t (1991)",
         "HAR-QLIKE (2009)",
-        "NET-GJR-Sym",
-        "NET-GJR-Full",
         "NET-GJR-D",
         "DS-NET-GARCH",
+        "GJR-OVX",
+        "DS-NET-GARCH-OVX",
     ]
     colors = [
         "#9E9E9E", "#7E57C2", "#AB47BC", "#5C6BC0",
         "#78909C", "#455A64", "#546E7A", "#607D8B", "#2E7D32",
-        "#F57C00", "#1976D2", "#1565C0", "#0B3D91",
+        "#1976D2", "#1565C0", "#00897B", "#0B3D91",
     ]
     fig, axes = plt.subplots(1, 3, figsize=(14.4, 5.4), sharey=True)
     for ax, h in zip(axes, (1, 5, 21)):
@@ -132,7 +132,7 @@ def generate_all_paper_figures(output_dir: str | Path = "outputs") -> list[Path]
     # ------------------------------------------------------------------
     # Figure 3: Static-FHS vs Adaptive Conformal FHS (95% Coverage & Kupiec p-value)
     # ------------------------------------------------------------------
-    iv95 = iv[(iv["level_pct"] == 95) & (iv["model"] == "DS-NET-GARCH")]
+    iv95 = iv[(iv["level_pct"] == 95) & (iv["model"] == "DS-NET-GARCH-OVX")]
     st = iv95[iv95["method"] == "Static-FHS"].set_index("commodity").reindex(comms)
     ad = iv95[iv95["method"] == "Adaptive-FHS"].set_index("commodity").reindex(comms)
 
@@ -146,7 +146,7 @@ def generate_all_paper_figures(output_dir: str | Path = "outputs") -> list[Path]
     ax1.set_xticklabels(comms, rotation=12)
     ax1.set_ylim(93.0, 95.6)
     ax1.set_ylabel("Empirical Coverage (%)")
-    ax1.set_title("95% Price Interval Coverage (DS-NET-GARCH)")
+    ax1.set_title("95% Price Interval Coverage (DS-NET-GARCH-OVX)")
     ax1.legend(loc="lower right", frameon=True, facecolor="white")
 
     ax2.axhline(0.05, color="#C62828", ls="--", lw=1.2, label="5% Rejection Threshold")
@@ -167,14 +167,14 @@ def generate_all_paper_figures(output_dir: str | Path = "outputs") -> list[Path]
     # ------------------------------------------------------------------
     # Figure 4: Brent Crude 95% Adaptive-FHS Price Prediction Interval (2020-2026)
     # ------------------------------------------------------------------
-    iv_net = pd.read_csv(out / "forecasts" / "brent_price_interval95_DS-NET-GARCH.csv", parse_dates=["date"])
+    iv_net = pd.read_csv(out / "forecasts" / "brent_price_interval95_DS-NET-GARCH-OVX.csv", parse_dates=["date"])
     iv_roll = pd.read_csv(out / "forecasts" / "brent_price_interval95_Rolling-250.csv", parse_dates=["date"])
     iv_net = iv_net[iv_net["date"] >= "2020-01-01"]
     iv_roll = iv_roll[iv_roll["date"] >= "2020-01-01"]
 
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(11.5, 6.2), sharex=True, gridspec_kw={"height_ratios": [2.2, 1.0]})
     ax1.fill_between(iv_net["date"], iv_net["lo_95"], iv_net["hi_95"], color="#0B3D91", alpha=0.22,
-                     label="DS-NET-GARCH 95% Price Interval (Adaptive Conformal FHS)")
+                     label="DS-NET-GARCH-OVX 95% Price Interval (Adaptive Conformal FHS)")
     ax1.plot(iv_net["date"], iv_net["price"], color="#111111", lw=1.0, label="Actual Brent Spot Price (USD/bbl)")
     ax1.set_ylabel("Brent Price (USD/barrel)")
     ax1.set_title("Brent Crude Out-of-Sample 95% Price Prediction Interval (2020–2026)")
@@ -182,7 +182,7 @@ def generate_all_paper_figures(output_dir: str | Path = "outputs") -> list[Path]
 
     w_net = (iv_net["hi_95"] - iv_net["lo_95"]) / iv_net["price"] * 100.0
     w_roll = (iv_roll["hi_95"] - iv_roll["lo_95"]) / iv_roll["price"] * 100.0
-    ax2.plot(iv_net["date"], w_net, color="#0B3D91", lw=1.1, label="DS-NET-GARCH Width (%)")
+    ax2.plot(iv_net["date"], w_net, color="#0B3D91", lw=1.1, label="DS-NET-GARCH-OVX Width (%)")
     ax2.plot(iv_roll["date"], w_roll, color="#9E9E9E", lw=1.0, ls="--", label="Rolling-250 Width (%)")
     ax2.set_ylabel("Interval Width\n(% of Price)")
     ax2.set_xlabel("Date")
@@ -205,9 +205,9 @@ def generate_all_paper_figures(output_dir: str | Path = "outputs") -> list[Path]
     bw = 0.20
     ax1.axhline(0, color="black", lw=0.8)
     ax1.bar(x - 1.5 * bw, sp21["HAR-QLIKE (2009)"], width=bw, color="#2E7D32", label="HAR-QLIKE (2009)")
-    ax1.bar(x - 0.5 * bw, sp21["GARCH-NN (2018)"], width=bw, color="#5C6BC0", label="GARCH-NN (2018)")
-    ax1.bar(x + 0.5 * bw, sp21["XGB-HAR (2023)"], width=bw, color="#7E57C2", label="XGB-HAR (2023)")
-    ax1.bar(x + 1.5 * bw, sp21["DS-NET-GARCH"], width=bw, color="#0B3D91", label="DS-NET-GARCH (proposed)")
+    ax1.bar(x - 0.5 * bw, sp21["DS-NET-GARCH"], width=bw, color="#1976D2", label="DS-NET-GARCH")
+    ax1.bar(x + 0.5 * bw, sp21["GJR-OVX"], width=bw, color="#00897B", label="GJR-OVX (control)")
+    ax1.bar(x + 1.5 * bw, sp21["DS-NET-GARCH-OVX"], width=bw, color="#0B3D91", label="DS-NET-GARCH-OVX (proposed)")
     ax1.set_xticks(x)
     ax1.set_xticklabels(["Pre-COVID\n(2015–2019)", "Crisis\n(2020–2022)", "Recent\n(2023–2026)"])
     ax1.set_ylabel("QLIKE Improvement vs GJR-GARCH (%)")
@@ -221,9 +221,9 @@ def generate_all_paper_figures(output_dir: str | Path = "outputs") -> list[Path]
     x2 = np.arange(len(rg_order))
     ax2.axhline(0, color="black", lw=0.8)
     ax2.bar(x2 - 1.5 * bw, rg5["HAR-QLIKE (2009)"], width=bw, color="#2E7D32", label="HAR-QLIKE (2009)")
-    ax2.bar(x2 - 0.5 * bw, rg5["GARCH-NN (2018)"], width=bw, color="#5C6BC0", label="GARCH-NN (2018)")
-    ax2.bar(x2 + 0.5 * bw, rg5["XGB-HAR (2023)"], width=bw, color="#7E57C2", label="XGB-HAR (2023)")
-    ax2.bar(x2 + 1.5 * bw, rg5["DS-NET-GARCH"], width=bw, color="#0B3D91", label="DS-NET-GARCH (proposed)")
+    ax2.bar(x2 - 0.5 * bw, rg5["DS-NET-GARCH"], width=bw, color="#1976D2", label="DS-NET-GARCH")
+    ax2.bar(x2 + 0.5 * bw, rg5["GJR-OVX"], width=bw, color="#00897B", label="GJR-OVX (control)")
+    ax2.bar(x2 + 1.5 * bw, rg5["DS-NET-GARCH-OVX"], width=bw, color="#0B3D91", label="DS-NET-GARCH-OVX (proposed)")
     ax2.set_xticks(x2)
     ax2.set_xticklabels(["Low-Vol\n(Calm)", "Mid-Vol\n(Normal)", "High-Vol\n(Stress)"])
     ax2.set_ylabel("QLIKE Improvement vs GJR-GARCH (%)")

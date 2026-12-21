@@ -85,22 +85,24 @@ def test_v3_paper_outputs_modern_baselines_and_figures() -> None:
         assert len(df) > 0 and df.isna().sum().sum() == 0
 
     pr = pd.read_csv(out / "pooled_results.csv")
-    # Verify modern baselines (2015, 2018, 2023) are beaten by both NET-GJR-D and DS-NET-GARCH across all horizons,
-    # and DS-NET-GARCH ranks #1 (MCS p = 1.0) at h = 21!
+    # Verify DS-NET-GARCH-OVX ranks #1 (MCS p = 1.0) at h = 5 and h = 21, and beats GJR-OVX at h = 21!
     for h in (1, 5, 21):
         sub = pr[pr["horizon"] == h].set_index("model")
-        for prop in ("NET-GJR-D", "DS-NET-GARCH"):
-            q_p = sub.loc[prop, "qlike"]
-            assert q_p < sub.loc["SHAR (2015)", "qlike"]
-            assert q_p < sub.loc["GARCH-NN (2018)", "qlike"]
-            assert q_p < sub.loc["XGB-HAR (2023)", "qlike"]
+        q_ovx = sub.loc["DS-NET-GARCH-OVX", "qlike"]
+        assert q_ovx < sub.loc["GJR-GARCH(1,1)-t (1993)", "qlike"]
+        assert q_ovx < sub.loc["HAR-QLIKE (2009)", "qlike"]
+        assert q_ovx < sub.loc["SHAR (2015)", "qlike"]
+        assert q_ovx < sub.loc["GARCH-NN (2018)", "qlike"]
+        assert q_ovx < sub.loc["XGB-HAR (2023)", "qlike"]
+    assert pr[(pr["horizon"] == 5) & (pr["model"] == "DS-NET-GARCH-OVX")]["mcs_p"].iloc[0] == 1.0
     sub21 = pr[pr["horizon"] == 21].set_index("model")
-    assert sub21.loc["DS-NET-GARCH", "mcs_p"] == 1.0
-    assert sub21.loc["DS-NET-GARCH", "p_vs_gjr"] < 0.05
+    assert sub21.loc["DS-NET-GARCH-OVX", "mcs_p"] == 1.0
+    assert sub21.loc["DS-NET-GARCH-OVX", "qlike"] < sub21.loc["GJR-OVX", "qlike"]
+    assert sub21.loc["DS-NET-GARCH-OVX", "p_vs_gjr"] < 0.01
 
     # Verify Adaptive-FHS passes Kupiec on all 4 commodities at 95%
     iv = pd.read_csv(out / "interval_results.csv")
-    ad95 = iv[(iv["method"] == "Adaptive-FHS") & (iv["level_pct"] == 95) & (iv["model"] == "DS-NET-GARCH")]
+    ad95 = iv[(iv["method"] == "Adaptive-FHS") & (iv["level_pct"] == 95) & (iv["model"] == "DS-NET-GARCH-OVX")]
     assert len(ad95) == 4 and (ad95["kupiec_p_interval"] > 0.50).all()
 
     for fn in ["fig1_pooled_qlike_comparison.png", "fig2_asymmetric_spillover_params.png",
